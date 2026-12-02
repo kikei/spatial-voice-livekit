@@ -1,0 +1,6 @@
+# ローカルの LiveKit サーバーを開発モード (livekit-server --dev) で動かすときの値。
+# devkey と secret は開発モードの固定の鍵で、本番の鍵ではない。
+LIVEKIT_API_KEY=devkey
+LIVEKIT_API_SECRET=secret
+LIVEKIT_URL=ws://127.0.0.1:7880
+ROOM_PASSPHRASE=change-me

@@ -1,0 +1,288 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f4f1ea;
+  --plane: #fbfaf6;
+  --plane-edge: #e2ddd2;
+  --text: #2b2a27;
+  --muted-text: #6d6a63;
+  --surface: #ffffff;
+  --border: #d6d1c6;
+  --accent: #2f5bd3;
+  --danger: #b3261e;
+  --ring: rgb(47 91 211 / 0.35);
+  font-family:
+    system-ui,
+    -apple-system,
+    'Hiragino Sans',
+    'Noto Sans JP',
+    sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17181b;
+    --plane: #202226;
+    --plane-edge: #33363c;
+    --text: #ebe9e4;
+    --muted-text: #a4a19a;
+    --surface: #2a2c31;
+    --border: #44474e;
+    --accent: #8aa8ff;
+    --danger: #ff8a80;
+    --ring: rgb(138 168 255 / 0.35);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button {
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* 入室の画面 */
+
+.entry {
+  max-width: 360px;
+  margin: 0 auto;
+  padding: 64px 16px;
+}
+
+.entry h1 {
+  margin: 0 0 8px;
+  font-size: 1.6rem;
+}
+
+.lead,
+.note {
+  color: var(--muted-text);
+}
+
+.note {
+  font-size: 0.85rem;
+}
+
+.entry-form {
+  display: grid;
+  gap: 14px;
+  margin: 24px 0;
+}
+
+.entry-form label {
+  display: grid;
+  gap: 4px;
+}
+
+.entry-form input {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.entry-form button[type='submit'] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.entry-message {
+  min-height: 1.5em;
+  margin: 0;
+  color: var(--danger);
+}
+
+/* 平面の画面 */
+
+.room {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.plane {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  /* border だと子要素の座標が線の幅だけずれるので、線は影で描く。 */
+  box-shadow: 0 0 0 1px var(--plane-edge);
+  border-radius: 12px;
+  background: var(--plane);
+  cursor: pointer;
+}
+
+.hearing-ring {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 2px dashed var(--ring);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.avatar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  transition: opacity 0.3s;
+}
+
+/* 他の人の位置は間隔を空けて届くので、間を補って滑らかに動かす。 */
+.avatar:not(.self) {
+  transition:
+    transform 0.12s linear,
+    opacity 0.3s;
+}
+
+.avatar.inaudible {
+  opacity: 0.35;
+}
+
+.dot {
+  position: absolute;
+  top: -28px;
+  left: -28px;
+  width: 56px;
+  height: 56px;
+  border: 3px solid var(--plane);
+  border-radius: 50%;
+  background: var(--color);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+}
+
+.self .dot {
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
+}
+
+.speaking .dot {
+  animation: speaking 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes speaking {
+  from {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color) 45%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 14px color-mix(in srgb, var(--color) 20%, transparent);
+  }
+}
+
+.mic-off {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  display: none;
+  width: 24px;
+  height: 24px;
+  padding: 3px;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--danger);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+}
+
+.muted .mic-off {
+  display: block;
+}
+
+.name {
+  position: absolute;
+  top: 38px;
+  left: 0;
+  transform: translateX(-50%);
+  max-width: 200px;
+  overflow: hidden;
+  font-size: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+#mute[aria-pressed='true'] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.count {
+  color: var(--muted-text);
+}
+
+.status {
+  color: var(--danger);
+}
+
+.hint {
+  color: var(--muted-text);
+  font-size: 0.85rem;
+}
+
+.leave {
+  margin-left: auto;
+}
+
+.debug-panel {
+  position: fixed;
+  top: 8px;
+  right: 8px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 0.7);
+  color: #fff;
+  font-size: 12px;
+  pointer-events: none;
+}

@@ -8,49 +8,84 @@
   </head>
   <body>
     <main id="entry" class="entry">
-      <h1>声の平面</h1>
-      <p class="lead">近くにいる人の声ほど大きく聞こえます。</p>
-      <form id="entry-form" class="entry-form">
-        <label>
-          名前
-          <input
-            id="name"
-            name="name"
-            autocomplete="nickname"
-            maxlength="20"
-            required
-          />
-        </label>
-        <label>
-          合言葉
-          <input
-            id="passphrase"
-            name="passphrase"
-            type="password"
-            autocomplete="current-password"
-            required
-          />
-        </label>
-        <button id="enter" type="submit">入る</button>
-        <p id="entry-message" class="entry-message" role="status"></p>
-      </form>
-      <p class="note">
-        入るときにマイクの使用の許可を求めます。声が相手に返らないよう、イヤホンを使ってください。
-      </p>
+      <div class="entry-card">
+        <h1>声の平面</h1>
+        <form id="entry-form" class="entry-form">
+          <label>
+            名前
+            <input
+              id="name"
+              name="name"
+              autocomplete="nickname"
+              maxlength="20"
+              required
+            />
+          </label>
+          <label>
+            合言葉
+            <input
+              id="passphrase"
+              name="passphrase"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              required
+            />
+          </label>
+          <div class="entry-actions">
+            <button
+              id="entry-camera"
+              class="icon-button"
+              type="button"
+              aria-pressed="true"
+              aria-label="カメラを入れて入る"
+              title="カメラを入れて入る"
+            ></button>
+            <button id="enter" type="submit">入る</button>
+          </div>
+          <p id="entry-message" class="entry-message" role="status"></p>
+        </form>
+        <p class="note">イヤホンを使ってください</p>
+      </div>
     </main>
 
     <div id="room" class="room" hidden>
-      <div id="plane" class="plane"></div>
-      <div class="toolbar">
-        <button id="mute" type="button" aria-pressed="false">
-          マイクを切る
-        </button>
-        <button id="resume-audio" type="button" hidden>音声を再生する</button>
-        <span id="count" class="count"></span>
-        <span id="status" class="status" role="status"></span>
-        <span class="hint">平面をクリックするか ○ をドラッグして移動</span>
-        <button id="leave" type="button" class="leave">退出</button>
+      <div class="stage">
+        <div id="tiles" class="tiles"></div>
+        <div class="controls">
+          <p id="status" class="status" role="status"></p>
+          <div class="control-buttons">
+            <button id="mute" class="icon-button" type="button"></button>
+            <button id="camera" class="icon-button" type="button"></button>
+            <button
+              id="quality"
+              class="icon-button"
+              type="button"
+              aria-pressed="false"
+              aria-label="高画質で受ける"
+              title="高画質で受ける (近い相手を大きなタイルで 960 × 540 まで)"
+            ></button>
+            <button
+              id="resume-audio"
+              class="icon-button"
+              type="button"
+              hidden
+            ></button>
+          </div>
+          <button id="leave" class="icon-button leave" type="button"></button>
+        </div>
       </div>
+      <aside class="side">
+        <div id="plane" class="plane"></div>
+        <h2 class="roster-title">参加者 <span id="roster-count"></span></h2>
+        <ul
+          id="roster"
+          class="roster"
+          tabindex="0"
+          aria-label="参加者"
+          data-arrow-keys
+        ></ul>
+      </aside>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

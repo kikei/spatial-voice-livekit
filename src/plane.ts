@@ -1,4 +1,6 @@
+import { icon } from './icons.ts';
 import {
+  AVATAR_RADIUS,
   HEARING_DISTANCE,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -18,18 +20,13 @@ export type AvatarState = {
 // 矢印キー 1 回で動かす距離。Shift と合わせると 3 倍にする。
 const KEY_STEP = 24;
 
-const MIC_OFF_ICON =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" ' +
-  'd="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28' +
-  'm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 ' +
-  '5.99M4.27 3 3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-' +
-  '.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 ' +
-  '2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73' +
-  ' 4.27 3z"/></svg>';
+// 地図の縁と平面の間に空ける幅 (px)。平面の外枠の線と、端にいる人の波紋が切れない
+// ようにする。下は、いちばん下にいる人の ○ の下に出す名前の分も空ける。
+const MARGIN = { side: 8, top: 8, bottom: 20 };
 
 /**
- * 平面と参加者の ○ を描き、自分の ○ を動かす操作を受け取る。操作を受けると
- * 行き先の座標を onMoveSelf に渡す。○ の位置は呼び出し元が決めて反映する。
+ * 平面と参加者の ○ を地図として描き、自分の ○ を動かす操作を受け取る。操作を
+ * 受けると行き先の座標を onMoveSelf に渡す。○ の位置は呼び出し元が決めて反映する。
  */
 export class PlaneView {
   private readonly plane: HTMLElement;
@@ -52,6 +49,7 @@ export class PlaneView {
     this.world.className = 'world';
     this.world.style.width = `${WORLD_WIDTH}px`;
     this.world.style.height = `${WORLD_HEIGHT}px`;
+    this.world.style.setProperty('--avatar-radius', `${AVATAR_RADIUS}px`);
     this.ring = document.createElement('div');
     this.ring.className = 'hearing-ring';
     this.ring.style.width = `${HEARING_DISTANCE * 2}px`;
@@ -122,23 +120,29 @@ export class PlaneView {
     dot.className = 'dot';
     const badge = document.createElement('span');
     badge.className = 'mic-off';
-    badge.innerHTML = MIC_OFF_ICON;
-    dot.append(badge);
+    badge.innerHTML = icon('micOff');
     const label = document.createElement('div');
     label.className = 'name';
-    element.append(dot, label);
+    element.append(dot, badge, label);
     return element;
   }
 
   /** 平面全体が画面に収まる最大の倍率で、中央に表示する。 */
   private layout(): void {
     const { width, height } = this.plane.getBoundingClientRect();
-    this.scale = Math.min(width / WORLD_WIDTH, height / WORLD_HEIGHT);
+    const innerWidth = Math.max(0, width - MARGIN.side * 2);
+    const innerHeight = Math.max(0, height - MARGIN.top - MARGIN.bottom);
+    this.scale = Math.min(innerWidth / WORLD_WIDTH, innerHeight / WORLD_HEIGHT);
     this.offsetX = (width - WORLD_WIDTH * this.scale) / 2;
-    this.offsetY = (height - WORLD_HEIGHT * this.scale) / 2;
+    this.offsetY = MARGIN.top + (innerHeight - WORLD_HEIGHT * this.scale) / 2;
     this.world.style.transform =
       `translate(${this.offsetX}px, ${this.offsetY}px) ` +
       `scale(${this.scale})`;
+    // 線の幅と文字の大きさを、倍率によらず画面の上で同じに見せるのに使う。
+    this.world.style.setProperty(
+      '--inv-scale',
+      String(this.scale > 0 ? 1 / this.scale : 1)
+    );
   }
 
   private toWorld(event: PointerEvent): Point {
@@ -175,6 +179,14 @@ export class PlaneView {
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
     if (!this.selfPosition) return;
     if (event.target instanceof HTMLInputElement) return;
+    // 矢印キーで自分をスクロールさせる要素 (data-arrow-keys を付けたもの) に
+    // フォーカスがあるときは、その要素に任せる。
+    if (
+      event.target instanceof Element &&
+      event.target.closest('[data-arrow-keys]')
+    ) {
+      return;
+    }
     // Alt や Cmd との組み合わせは、ブラウザの「戻る」などに任せる。
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const step = event.shiftKey ? KEY_STEP * 3 : KEY_STEP;

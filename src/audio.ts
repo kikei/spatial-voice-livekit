@@ -34,7 +34,7 @@ export class SpatialPlayback {
       .connect(this.gain)
       .connect(this.panner)
       .connect(context.destination);
-    // 実際に出している音の大きさを、確認用の表示で示すために測る。
+    // 実際に出している音の大きさを、参加者のリストの技術の情報で示すために測る。
     this.analyser = context.createAnalyser();
     this.analyser.fftSize = 512;
     this.samples = new Float32Array(this.analyser.fftSize);

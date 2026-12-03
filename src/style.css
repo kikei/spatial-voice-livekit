@@ -1,36 +1,21 @@
+/* 白に近い背景に、細い線で描く。面の塗り、影、すりガラスは使わない。配色は明るい
+   ものだけにする。 */
 :root {
-  color-scheme: light dark;
-  --bg: #f4f1ea;
-  --plane: #fbfaf6;
-  --plane-edge: #e2ddd2;
-  --text: #2b2a27;
-  --muted-text: #6d6a63;
-  --surface: #ffffff;
-  --border: #d6d1c6;
-  --accent: #2f5bd3;
-  --danger: #b3261e;
-  --ring: rgb(47 91 211 / 0.35);
+  color-scheme: light;
+  --background: #fbfbfa;
+  --text: #1f2a37;
+  --muted-text: #6a7482;
+  --line: rgb(31 42 55 / 0.14);
+  --line-strong: rgb(31 42 55 / 0.32);
+  --accent: #2f6fd0;
+  --danger: #c93b52;
+  --notice: #9a5b00;
   font-family:
     system-ui,
     -apple-system,
     'Hiragino Sans',
     'Noto Sans JP',
     sans-serif;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #17181b;
-    --plane: #202226;
-    --plane-edge: #33363c;
-    --text: #ebe9e4;
-    --muted-text: #a4a19a;
-    --surface: #2a2c31;
-    --border: #44474e;
-    --accent: #8aa8ff;
-    --danger: #ff8a80;
-    --ring: rgb(138 168 255 / 0.35);
-  }
 }
 
 * {
@@ -44,7 +29,7 @@ body {
 }
 
 body {
-  background: var(--bg);
+  background: var(--background);
   color: var(--text);
 }
 
@@ -58,98 +43,458 @@ input {
 }
 
 button {
-  padding: 8px 14px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
+  padding: 8px 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: transparent;
   color: var(--text);
   cursor: pointer;
+  transition:
+    border-color 0.15s,
+    color 0.15s;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--text);
+}
+
+button:focus-visible,
+input:focus-visible,
+.roster:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 button:disabled {
-  opacity: 0.6;
+  opacity: 0.45;
   cursor: default;
+}
+
+/* アイコンだけの丸いボタン。 */
+.icon-button {
+  display: inline-grid;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  place-items: center;
+}
+
+.icon-button svg {
+  width: 22px;
+  height: 22px;
 }
 
 /* 入室の画面 */
 
 .entry {
-  max-width: 360px;
-  margin: 0 auto;
-  padding: 64px 16px;
+  display: grid;
+  min-height: 100%;
+  padding: 24px 16px;
+  place-items: center;
+}
+
+.entry-card {
+  width: min(360px, 100%);
 }
 
 .entry h1 {
-  margin: 0 0 8px;
-  font-size: 1.6rem;
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
 }
 
-.lead,
 .note {
+  margin: 0;
   color: var(--muted-text);
-}
-
-.note {
   font-size: 0.85rem;
 }
 
 .entry-form {
   display: grid;
   gap: 14px;
-  margin: 24px 0;
+  margin: 24px 0 16px;
 }
 
 .entry-form label {
   display: grid;
-  gap: 4px;
+  gap: 6px;
+  font-size: 0.9rem;
 }
 
 .entry-form input {
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: transparent;
   color: var(--text);
 }
 
-.entry-form button[type='submit'] {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #fff;
+.entry-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+#enter {
+  flex: 1;
+  border: 1.5px solid var(--accent);
+  color: var(--accent);
+}
+
+#enter:hover:not(:disabled) {
+  border-color: var(--text);
+  color: var(--text);
+}
+
+/* 入室の画面のカメラは好みの切り替えなので、切っていても警告の色にしない。 */
+#entry-camera.off {
+  color: var(--muted-text);
 }
 
 .entry-message {
   min-height: 1.5em;
   margin: 0;
   color: var(--danger);
+  font-size: 0.9rem;
 }
 
-/* 平面の画面 */
+/* 部屋の画面。左に映像のタイルと操作、右の端に平面の地図と参加者のリストを置く。 */
 
 .room {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 16px;
   height: 100%;
+  padding: 16px;
 }
 
+.stage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* タイルの幅と高さと間隔は、枚数と領域の大きさから描く側が決める。 */
+.tiles {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 幅は格子の列の数の分 (描く側が設定する)。最後の行は中央に寄せる。 */
+.tile-grid {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.tile {
+  position: relative;
+  width: var(--tile-width);
+  height: var(--tile-height);
+  overflow: hidden;
+  border: 1.5px solid color-mix(in srgb, var(--color) 75%, transparent);
+  border-radius: 10px;
+}
+
+/* 話している人のタイルは、外側に参加者の色の線を足す。太さと離す幅を変えるときは、
+   タイルを並べる領域の端に空ける幅も合わせる。 */
+.tile.speaking {
+  outline: 3px solid var(--color);
+  outline-offset: 2px;
+}
+
+.tile video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* Safari は、角を丸めた親の overflow: hidden で映像の角を切らないことがあるので、
+     映像の角も丸める (タイルの角の丸みから縁の線の幅を引いた値)。 */
+  border-radius: 8.5px;
+  object-fit: cover;
+}
+
+/* 自分の映像は鏡と同じ向きにする。 */
+.tile.self video {
+  transform: scaleX(-1);
+}
+
+/* 映像の無い人のタイルには、平面の ○ と同じ形の、参加者の色の ○ を出す。 */
+.tile-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: none;
+  height: 36%;
+  aspect-ratio: 1;
+  border: 2px solid color-mix(in srgb, var(--color) 80%, transparent);
+  border-radius: 50%;
+  transform: translate(-50%, -60%);
+}
+
+.tile.no-video .tile-ring {
+  display: block;
+}
+
+/* 映像の上でも読めるよう、名前は白に近い小さな面に載せる。 */
+.tile-label {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  max-width: calc(100% - 16px);
+  padding: 2px 10px 2px 6px;
+  border-radius: 999px;
+  background: rgb(251 251 250 / 0.88);
+  font-size: 0.85rem;
+}
+
+.tile-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 名前が長いときは名前だけを縮め、色の印とマイクの印は縮めない。 */
+.tile-label .swatch,
+.tile-label .flag {
+  flex: none;
+}
+
+.tile.muted .mic-off-flag {
+  display: block;
+}
+
+.controls {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 12px;
+  align-items: center;
+}
+
+.control-buttons {
+  display: flex;
+  gap: 10px;
+}
+
+/* 入れている設定 (高画質) は、強調の色の線にする。 */
+.controls [aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 切っているマイクとカメラは、警告の色の線にする。 */
+.controls .off {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.leave {
+  justify-self: end;
+}
+
+.status {
+  margin: 0;
+  color: var(--notice);
+  font-size: 0.85rem;
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding-left: 16px;
+  border-left: 1px solid var(--line);
+}
+
+/* 平面 (16:10) に、縁に空ける幅の分を足した縦横の比にする。 */
 .plane {
   position: relative;
-  flex: 1;
+  flex: none;
+  aspect-ratio: 16 / 11;
   overflow: hidden;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
 
+.roster-title {
+  margin: 4px 0 0;
+  color: var(--muted-text);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.roster {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.roster-row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto auto;
+  column-gap: 8px;
+  align-items: center;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.swatch {
+  grid-area: 1 / 1;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--color);
+  border-radius: 50%;
+}
+
+.roster-row.speaking .swatch {
+  outline: 1.5px solid color-mix(in srgb, var(--color) 55%, transparent);
+  outline-offset: 2px;
+}
+
+/* 平面に出ていない人は、印の線を破線にする。 */
+.roster-row.off-plane .swatch {
+  border-style: dashed;
+}
+
+.roster-name {
+  grid-area: 1 / 2;
+  overflow: hidden;
+  font-size: 0.92rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.roster-row.self .roster-name {
+  font-weight: 600;
+}
+
+.flag {
+  display: none;
+  width: 16px;
+  height: 16px;
+}
+
+.flag svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.mic-off-flag {
+  grid-area: 1 / 3;
+  color: var(--danger);
+}
+
+.camera-off-flag {
+  grid-area: 1 / 4;
+  color: var(--muted-text);
+}
+
+.roster-row.muted .mic-off-flag,
+.roster-row.camera-off .camera-off-flag {
+  display: block;
+}
+
+.off-plane-flag {
+  grid-area: 2 / 2 / 3 / -1;
+  justify-self: start;
+  margin-top: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--notice);
+  border-radius: 999px;
+  color: var(--notice);
+  font-size: 0.75rem;
+}
+
+.tech {
+  grid-area: 3 / 2 / 4 / -1;
+  margin: 4px 0 0;
+  color: var(--muted-text);
+  font:
+    11px/1.45 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  white-space: pre-wrap;
+}
+
+.tech:empty {
+  display: none;
+}
+
+/* 幅が狭く縦長の画面 (縦向きのスマートフォンなど) では、タイルと操作の下に平面の
+   地図とリストを積み、画面全体をスクロールさせる。 */
+@media (max-width: 760px) and (orientation: portrait) {
+  .room {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+    min-height: 100%;
+  }
+
+  .stage {
+    height: 62vh;
+  }
+
+  .side {
+    padding: 12px 0 0;
+    border-top: 1px solid var(--line);
+    border-left: none;
+  }
+
+  .roster {
+    flex: none;
+    overflow: visible;
+  }
+}
+
+/* 幅が狭く横長の画面 (横向きのスマートフォンなど) では、横に並べたまま右の端を
+   狭める。 */
+@media (max-width: 760px) and (orientation: landscape) {
+  .room {
+    grid-template-columns: minmax(0, 1fr) 240px;
+  }
+}
+
+/* 平面の地図。大きさは平面の座標の単位で、画面に合わせて縮めて表示する。線の幅と
+   文字の大きさは、--inv-scale (描く側が設定する倍率の逆数) を掛けて、縮めても
+   画面の上で同じ太さと大きさに見せる。 */
+
 .world {
   position: absolute;
   top: 0;
   left: 0;
   transform-origin: 0 0;
-  /* border だと子要素の座標が線の幅だけずれるので、線は影で描く。 */
-  box-shadow: 0 0 0 1px var(--plane-edge);
-  border-radius: 12px;
-  background: var(--plane);
+  border-radius: calc(6px * var(--inv-scale));
+  /* 平面の上を動いていると分かるよう、薄い方眼の線を引く。 */
+  background-image:
+    linear-gradient(
+      rgb(31 42 55 / 0.06) calc(1px * var(--inv-scale)),
+      transparent 0
+    ),
+    linear-gradient(
+      90deg,
+      rgb(31 42 55 / 0.06) calc(1px * var(--inv-scale)),
+      transparent 0
+    );
+  background-size: 160px 160px;
+  /* border だと子要素の座標が線の幅だけずれるので、外枠の線は影の形で描く。 */
+  box-shadow: 0 0 0 calc(1px * var(--inv-scale)) var(--line-strong);
   cursor: pointer;
 }
 
@@ -157,7 +502,7 @@ button:disabled {
   position: absolute;
   top: 0;
   left: 0;
-  border: 2px dashed var(--ring);
+  border: calc(1px * var(--inv-scale)) dashed rgb(31 42 55 / 0.32);
   border-radius: 50%;
   pointer-events: none;
 }
@@ -179,110 +524,103 @@ button:disabled {
 }
 
 .avatar.inaudible {
-  opacity: 0.35;
+  opacity: 0.4;
 }
 
-.dot {
+/* ○ と波紋の線は、--avatar-radius (描く側が設定する) を半径にして中心に置く。 */
+.dot,
+.avatar.speaking::before,
+.avatar.speaking::after {
   position: absolute;
-  top: -28px;
-  left: -28px;
-  width: 56px;
-  height: 56px;
-  border: 3px solid var(--plane);
+  top: calc(-1 * var(--avatar-radius));
+  left: calc(-1 * var(--avatar-radius));
+  width: calc(2 * var(--avatar-radius));
+  height: calc(2 * var(--avatar-radius));
   border-radius: 50%;
-  background: var(--color);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
 }
 
+/* ○ は塗らず、参加者の色の線を 2 重に引く。 */
+.dot {
+  border: calc(1.5px * var(--inv-scale)) solid
+    color-mix(in srgb, var(--color) 85%, transparent);
+}
+
+.dot::before {
+  position: absolute;
+  inset: calc(3px * var(--inv-scale));
+  border: calc(1px * var(--inv-scale)) solid
+    color-mix(in srgb, var(--color) 40%, transparent);
+  border-radius: 50%;
+  content: '';
+}
+
+/* 自分の ○ は、外側に細い線をもう 1 本引いて見分ける。 */
 .self .dot {
-  outline: 3px solid var(--text);
-  outline-offset: 2px;
+  outline: calc(1px * var(--inv-scale)) solid rgb(31 42 55 / 0.6);
+  outline-offset: calc(3px * var(--inv-scale));
 }
 
-.speaking .dot {
-  animation: speaking 0.9s ease-in-out infinite alternate;
+/* 話している間は線を太くし、外へ広がる波紋の線を出す。 */
+.avatar.speaking .dot {
+  border-width: calc(3px * var(--inv-scale));
 }
 
-@keyframes speaking {
+.avatar.speaking::before,
+.avatar.speaking::after {
+  border: calc(1px * var(--inv-scale)) solid var(--color);
+  content: '';
+  pointer-events: none;
+  animation: ripple 1.6s ease-out infinite;
+}
+
+.avatar.speaking::after {
+  animation-delay: 0.8s;
+}
+
+@keyframes ripple {
   from {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color) 45%, transparent);
+    opacity: 0.7;
+    transform: scale(1);
   }
   to {
-    box-shadow: 0 0 0 14px color-mix(in srgb, var(--color) 20%, transparent);
+    opacity: 0;
+    transform: scale(1.6);
   }
 }
 
+/* ○ の右下の縁に重ねる。 */
 .mic-off {
   position: absolute;
-  right: -6px;
-  bottom: -6px;
+  top: calc(var(--avatar-radius) * 0.7 - 6px * var(--inv-scale));
+  left: calc(var(--avatar-radius) * 0.7 - 6px * var(--inv-scale));
   display: none;
-  width: 24px;
-  height: 24px;
-  padding: 3px;
+  width: calc(12px * var(--inv-scale));
+  height: calc(12px * var(--inv-scale));
+  padding: calc(1.5px * var(--inv-scale));
+  border: calc(1px * var(--inv-scale)) solid var(--danger);
   border-radius: 50%;
-  background: var(--surface);
+  background: var(--background);
   color: var(--danger);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
 }
 
-.muted .mic-off {
+.mic-off svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.avatar.muted .mic-off {
   display: block;
 }
 
 .name {
   position: absolute;
-  top: 38px;
+  top: calc(var(--avatar-radius) + 2px * var(--inv-scale));
   left: 0;
-  transform: translateX(-50%);
-  max-width: 200px;
+  max-width: calc(90px * var(--inv-scale));
   overflow: hidden;
-  font-size: 18px;
+  font-size: calc(10px * var(--inv-scale));
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  align-items: center;
-  padding: 10px 16px;
-  border-top: 1px solid var(--border);
-  background: var(--surface);
-}
-
-#mute[aria-pressed='true'] {
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
-.count {
-  color: var(--muted-text);
-}
-
-.status {
-  color: var(--danger);
-}
-
-.hint {
-  color: var(--muted-text);
-  font-size: 0.85rem;
-}
-
-.leave {
-  margin-left: auto;
-}
-
-.debug-panel {
-  position: fixed;
-  top: 8px;
-  right: 8px;
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: rgb(0 0 0 / 0.7);
-  color: #fff;
-  font-size: 12px;
-  pointer-events: none;
+  transform: translateX(-50%);
 }

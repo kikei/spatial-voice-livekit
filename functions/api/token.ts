@@ -1,4 +1,8 @@
-import { AccessToken, TrackSource } from 'livekit-server-sdk';
+import {
+  AccessToken,
+  RoomConfiguration,
+  TrackSource,
+} from 'livekit-server-sdk';
 
 interface Env {
   LIVEKIT_API_KEY?: string;
@@ -10,6 +14,7 @@ interface Env {
 // 部屋は 1 つだけ使う。
 const ROOM_NAME = 'main';
 const NAME_MAX_LENGTH = 20;
+const MAX_PARTICIPANTS = 10;
 const BODY_MAX_BYTES = 2048;
 // 入室の操作の直後に使うだけなので短くする。入室した後の再接続には、LiveKit の
 // サーバーが接続中に配る新しいトークンを使う。
@@ -74,10 +79,16 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     roomJoin: true,
     canSubscribe: true,
     canPublish: true,
-    canPublishSources: [TrackSource.MICROPHONE],
+    // 送れるのはマイクの音声とカメラの映像だけにする。
+    canPublishSources: [TrackSource.MICROPHONE, TrackSource.CAMERA],
     canPublishData: true,
     // 位置と色を参加者の属性に書くのに要る。
     canUpdateOwnMetadata: true,
+  });
+  // 部屋に入れるのは 10 人まで。LiveKit が部屋を作るときに、この設定を使う。
+  // すでにある部屋は、閉じるまで作ったときの設定のまま。
+  token.roomConfig = new RoomConfiguration({
+    maxParticipants: MAX_PARTICIPANTS,
   });
 
   return Response.json(
@@ -99,7 +110,11 @@ function normalizeName(value: unknown): string | undefined {
     .trim();
   const length = [...name].length;
   if (length < 1 || length > NAME_MAX_LENGTH) return undefined;
-  return /[^\p{Cf}\p{Z}]/u.test(name) ? name : undefined;
+  // 幅の無い文字、ハングルの埋め字、点字の空白 (U+2800) なども、目に見える文字に
+  // 数えない。
+  return /[^\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u.test(name)
+    ? name
+    : undefined;
 }
 
 /**

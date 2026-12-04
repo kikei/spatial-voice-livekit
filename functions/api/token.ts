@@ -79,8 +79,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     roomJoin: true,
     canSubscribe: true,
     canPublish: true,
-    // 送れるのはマイクの音声とカメラの映像だけにする。
-    canPublishSources: [TrackSource.MICROPHONE, TrackSource.CAMERA],
+    // 送れるのはマイクの音声、カメラの映像、画面の共有の映像だけにする。画面の共有の
+    // 音声 (タブの音声など) は送らせない。
+    canPublishSources: [
+      TrackSource.MICROPHONE,
+      TrackSource.CAMERA,
+      TrackSource.SCREEN_SHARE,
+    ],
     canPublishData: true,
     // 位置と色を参加者の属性に書くのに要る。
     canUpdateOwnMetadata: true,

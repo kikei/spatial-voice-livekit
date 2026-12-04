@@ -187,6 +187,16 @@ button:disabled {
   overflow: hidden;
 }
 
+/* 画面の共有があるときは、画面の共有のタイルを先頭に大きく出し、カメラのタイルを
+   その下か右にまとめる (描く側が決める)。 */
+.tiles.split-below {
+  flex-direction: column;
+}
+
+.tiles.split-right {
+  flex-direction: row;
+}
+
 /* 幅は格子の列の数の分 (描く側が設定する)。最後の行は中央に寄せる。 */
 .tile-grid {
   display: flex;
@@ -222,9 +232,45 @@ button:disabled {
   object-fit: cover;
 }
 
-/* 自分の映像は鏡と同じ向きにする。 */
-.tile.self video {
+/* 自分の前面のカメラの映像は、鏡と同じ向きにする。 */
+.tile.mirror video {
   transform: scaleX(-1);
+}
+
+/* 画面の共有のタイルは、共有している人の色の太い線で囲む。画面の文字が切れないよう、
+   映像は縦横の比を保ってタイルに収める。 */
+.tile.screen {
+  width: var(--screen-width);
+  height: var(--screen-height);
+  border: 3px solid var(--color);
+}
+
+.tile.screen video {
+  border-radius: 7px;
+  object-fit: contain;
+}
+
+/* 自分の画面の共有のタイルには、映像の代わりに共有していることを出す。 */
+.screen-message {
+  position: absolute;
+  inset: 0;
+  display: none;
+  gap: 6px;
+  margin: 0;
+  padding: 0 16px;
+  place-content: center;
+  color: var(--muted-text);
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+.tile.screen.self .screen-message {
+  display: grid;
+}
+
+.screen-message-title {
+  color: var(--text);
+  font-size: 1.1rem;
 }
 
 /* 映像の無い人のタイルには、平面の ○ と同じ形の、参加者の色の ○ を出す。 */

@@ -13,6 +13,15 @@ const PATHS = {
   cameraOff:
     '<rect x="3" y="6.5" width="12.5" height="11" rx="2.5"/>' +
     '<path d="M15.5 10.5 21 7.5v9l-5.5-3M3 3l18 18"/>',
+  // カメラの中に、回る向きの矢印。
+  cameraSwitch:
+    '<rect x="3" y="6.5" width="18" height="12.5" rx="2.5"/>' +
+    '<path d="M9 6.5l1.2-2h3.6l1.2 2M8.8 12.2a3.3 3.3 0 0 1 5.9-1.7' +
+    'M15.2 13.3a3.3 3.3 0 0 1-5.9 1.7M14.9 8.6v2h-2M9.1 16.9v-2h2"/>',
+  // 画面の枠の中に、上向きの矢印。
+  screenShare:
+    '<rect x="3" y="4.5" width="18" height="12.5" rx="2.5"/>' +
+    '<path d="M9 20.5h6M12 17v3.5M12 14V8M9.5 10.5 12 8l2.5 2.5"/>',
   // 画面の枠の中に「HD」の文字。
   highQuality:
     '<rect x="3" y="5.5" width="18" height="13" rx="2.5"/>' +

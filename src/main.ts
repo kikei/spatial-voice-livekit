@@ -13,10 +13,16 @@ import {
   RemoteVideoTrack,
   Room,
   RoomEvent,
+  type ScreenShareCaptureOptions,
+  ScreenSharePresets,
   Track,
+  TrackEvent,
+  type TrackPublishOptions,
+  type VideoCaptureOptions,
   VideoPresets,
   VideoQuality,
   createLocalAudioTrack,
+  createLocalScreenTracks,
   createLocalVideoTrack,
 } from 'livekit-client';
 import { SpatialPlayback } from './audio.ts';
@@ -68,6 +74,20 @@ const NAME_STORAGE_KEY = 'spatial-voice-livekit:name';
 const CAMERA_STORAGE_KEY = 'spatial-voice-livekit:camera';
 const QUALITY_STORAGE_KEY = 'spatial-voice-livekit:quality';
 
+// 画面の共有は 1920 × 1080 まで、毎秒 15 コマで撮る。音声は入れない。部屋の画面の
+// タブそのものは、共有する画面の候補から外す (共有した映像の中に、その映像が繰り返し
+// 映るのを避ける)。
+const SCREEN_CAPTURE_OPTIONS: ScreenShareCaptureOptions = {
+  audio: false,
+  resolution: ScreenSharePresets.h1080fps15.resolution,
+  selfBrowserSurface: 'exclude',
+};
+// 画面の共有は、撮った大きさの層 (最大 2.5 Mbps) と、その縦横半分の層 (最大 625 kbps)
+// の 2 つで送る (simulcast)。どちらも毎秒 15 コマ。
+const SCREEN_PUBLISH_OPTIONS: TrackPublishOptions = {
+  screenShareEncoding: ScreenSharePresets.h1080fps15.encoding,
+};
+
 /** 統計の前回の値と、そこから求めたビットレート。 */
 type Meter<T extends ByteCount> = { sample?: T; kbps?: number };
 
@@ -77,7 +97,9 @@ type Remote = {
   colorIndex?: number;
   playback?: SpatialPlayback;
   /** 購読しているカメラの映像と、それを映す要素。 */
-  camera?: { track: RemoteVideoTrack; element: HTMLVideoElement };
+  camera?: ReceivedVideo;
+  /** 購読している画面の共有の映像と、それを映す要素。 */
+  screen?: ReceivedVideo;
   /** 声を購読する距離にいるか。 */
   inRange: boolean;
   /**
@@ -90,9 +112,19 @@ type Remote = {
   speaking: boolean;
   audioMeter: Meter<InboundSample>;
   videoMeter: Meter<InboundSample>;
+  screenMeter: Meter<InboundSample>;
 };
 
+/** 受けている映像と、それを映す要素。 */
+type ReceivedVideo = { track: RemoteVideoTrack; element: HTMLVideoElement };
+
+/** 相手の映像の種類。 */
+type VideoSlot = 'camera' | 'screen';
+
 type CameraState = 'on' | 'off';
+
+/** カメラの向き。前面 (スマートフォンのインカメラ) か背面か。 */
+type Facing = 'user' | 'environment';
 
 type SessionOptions = {
   context: AudioContext;
@@ -107,6 +139,8 @@ type SessionOptions = {
   /** 高画質 (近い相手から 960 × 540 の層まで受ける) にするか。 */
   highQuality: boolean;
   roster: RosterView;
+  /** 画面の共有を始めたときと止めたとき (ブラウザの「共有を停止」を含む) に呼ぶ。 */
+  onScreenShareChange: (sharing: boolean) => void;
   /** 終わったときに呼ぶ。message は入室の画面に出す文。 */
   onEnd: (message?: string) => void;
 };
@@ -128,6 +162,10 @@ class Session {
   private readonly micTrack: LocalAudioTrack;
   private cameraTrack: LocalVideoTrack | undefined;
   private selfVideo: HTMLVideoElement | undefined;
+  // 共有している画面の映像。撮り始めてから、共有をやめるか撮影が終わるまで持つ。
+  // 再接続で送り直す間も持ち続け、切断したときは撮影を確実に止める。
+  private screenCapture: LocalVideoTrack | undefined;
+  private readonly onScreenShareChange: (sharing: boolean) => void;
   private noticeText: string;
   private readonly view: PlaneView;
   private readonly tiles: TileView;
@@ -147,6 +185,7 @@ class Session {
   private collectingStats = false;
   private micMeter: Meter<OutboundSample> = {};
   private layerMeters = new Map<string, Meter<OutboundSample>>();
+  private screenLayerMeters = new Map<string, Meter<OutboundSample>>();
   private publishRtt: number | undefined;
   private subscribeRtt: number | undefined;
   private statsDurations = { collectMs: 0, renderMs: 0 };
@@ -162,6 +201,7 @@ class Session {
     this.noticeText = options.notice;
     this.roster = options.roster;
     this.onEnd = options.onEnd;
+    this.onScreenShareChange = options.onScreenShareChange;
     this.highQuality = options.highQuality;
     this.view = new PlaneView(options.plane, p => this.moveSelf(p));
     this.tiles = new TileView(options.tiles);
@@ -293,6 +333,151 @@ class Session {
     if (failure) throw new CameraPublishError(failure);
   }
 
+  /**
+   * 前面と背面のカメラを切り替えられるかを返す。カメラを入れていて、前面と背面の
+   * カメラが両方あるとき。
+   */
+  async canSwitchCamera(): Promise<boolean> {
+    const track = this.cameraTrack;
+    if (!track || track.isMuted) return false;
+    const facings = await cameraFacings(track);
+    return facings.has('user') && facings.has('environment');
+  }
+
+  /**
+   * 前面と背面のカメラを切り替える。切り替えられなかったときは元の向きのカメラに
+   * 戻し、エラーを投げる。元のカメラにも戻せなかったときは、カメラを切った状態にする。
+   */
+  async switchCamera(): Promise<void> {
+    const track = this.cameraTrack;
+    if (!track || track.isMuted) return;
+    const previous = facingOf(track);
+    const next: Facing = previous === 'environment' ? 'user' : 'environment';
+    // 待つ間に部屋を出たか、カメラを切ったか取り直したときは、このカメラに触れない。
+    const abandoned = () =>
+      this.ended || this.cameraTrack !== track || track.isMuted;
+    try {
+      try {
+        await track.restartTrack(cameraOptions(next));
+      } catch (error) {
+        console.warn('カメラを切り替えられませんでした', error);
+        if (abandoned()) return;
+        // 切り替えの途中で元のカメラは止まっているので、取り直す。
+        try {
+          await track.restartTrack(cameraOptions(previous));
+        } catch (restoreError) {
+          console.warn('カメラを取り直せませんでした', restoreError);
+          if (abandoned()) return;
+          await track.mute().catch(() => {});
+          throw new Error(
+            'カメラを切り替えられず、カメラが止まりました。カメラを入れ直してください'
+          );
+        }
+        throw new Error('カメラを切り替えられませんでした');
+      }
+      // 向きを指定しても、その向きのカメラが無ければ同じカメラを取り直すことがある。
+      if (!abandoned() && facingOf(track) !== next) {
+        throw new Error('カメラを切り替えられませんでした');
+      }
+    } finally {
+      this.renderSelf();
+    }
+  }
+
+  /** 画面を共有しているか。 */
+  get screenSharing(): boolean {
+    return this.screenCapture !== undefined;
+  }
+
+  /**
+   * 画面の共有を切り替え、切り替えた後に共有しているかを返す。共有する画面を選ぶ画面で
+   * 取り消したときは、共有しないまま false を返す。共有できなかったときは、画面に出す
+   * 文のエラーを投げる。
+   */
+  async toggleScreenShare(): Promise<boolean> {
+    if (this.screenCapture) {
+      await this.stopScreenShare();
+      return false;
+    }
+    let track: LocalVideoTrack | undefined;
+    try {
+      const tracks = await createLocalScreenTracks(SCREEN_CAPTURE_OPTIONS);
+      for (const other of tracks) {
+        if (other instanceof LocalVideoTrack) track ??= other;
+        if (other !== track) other.stop();
+      }
+    } catch (error) {
+      if (this.ended) return false;
+      const message = screenShareErrorMessage(error);
+      if (message === undefined) return false;
+      console.warn('画面を共有できませんでした', error);
+      throw new Error(message);
+    }
+    if (!track) throw new Error('画面を共有できません');
+    // 共有する画面を選ぶ間に部屋を出たときは、撮り始めた画面をすぐ止める。
+    if (this.ended) {
+      track.stop();
+      return false;
+    }
+    const capture = track;
+    this.setScreenCapture(capture);
+    // ブラウザの「共有を停止」などで撮影が終わったとき。送るのは livekit-client がやめる。
+    capture.once(TrackEvent.Ended, () => {
+      if (this.screenCapture === capture) this.setScreenCapture(undefined);
+    });
+    try {
+      await this.room.localParticipant.publishTrack(capture, {
+        ...SCREEN_PUBLISH_OPTIONS,
+        source: Track.Source.ScreenShare,
+      });
+    } catch (error) {
+      if (this.screenCapture === capture) this.setScreenCapture(undefined);
+      capture.stop();
+      if (this.ended) return false;
+      console.warn('画面の共有の映像を送れませんでした', error);
+      throw new Error('画面を共有できません');
+    }
+    // 送り始めるまでの間に部屋を出たときは、撮影を止めるだけにする (送るのは切断で
+    // やめている)。
+    if (this.ended) {
+      capture.stop();
+      return false;
+    }
+    // 送り始めるまでの間に撮影が終わったときは、送るのもやめる。
+    if (this.screenCapture !== capture) {
+      await this.unpublishScreen(capture);
+      return false;
+    }
+    return true;
+  }
+
+  // 画面の共有をやめ、撮影も止める。
+  private async stopScreenShare(): Promise<void> {
+    const track = this.screenCapture;
+    if (!track) return;
+    this.setScreenCapture(undefined);
+    await this.unpublishScreen(track);
+  }
+
+  // 画面の共有の映像を送るのをやめ、撮影を止める。
+  private async unpublishScreen(track: LocalVideoTrack): Promise<void> {
+    const local = this.room.localParticipant;
+    try {
+      if (local.getTrackPublications().some(p => p.track === track)) {
+        await local.unpublishTrack(track);
+      }
+    } finally {
+      track.stop();
+    }
+  }
+
+  private setScreenCapture(track: LocalVideoTrack | undefined): void {
+    this.screenCapture = track;
+    if (!track) this.screenLayerMeters.clear();
+    this.renderSelf();
+    if (!this.ended) this.onScreenShareChange(track !== undefined);
+  }
+
   // カメラの映像を送る。送れなかったときはカメラを手放し、理由の文を返す。
   private async publishCamera(
     track: LocalVideoTrack
@@ -361,6 +546,7 @@ class Session {
       speaking: false,
       audioMeter: {},
       videoMeter: {},
+      screenMeter: {},
     };
     this.remotes.set(participant.identity, remote);
     this.readAttributes(remote);
@@ -370,10 +556,12 @@ class Session {
     const remote = this.remotes.get(participant.identity);
     if (!remote) return;
     remote.playback?.close();
-    this.dropVideo(remote);
+    this.dropVideo(remote, 'camera');
+    this.dropVideo(remote, 'screen');
     this.remotes.delete(participant.identity);
     this.view.removeAvatar(participant.identity);
     this.tiles.removeTile(participant.identity);
+    this.tiles.removeScreenTile(participant.identity);
     this.roster.removeEntry(participant.identity);
   }
 
@@ -486,10 +674,11 @@ class Session {
     if (microphone && microphone.isDesired !== remote.inRange) {
       microphone.setSubscribed(remote.inRange);
     }
-    // 映像は、タイルを出している相手のものだけ受ける。
-    const camera = this.cameraOf(remote);
-    if (camera && camera.isDesired !== remote.tileShown) {
-      camera.setSubscribed(remote.tileShown);
+    // 映像は、カメラも画面の共有も、タイルを出している相手のものだけ受ける。
+    for (const publication of [this.cameraOf(remote), this.screenOf(remote)]) {
+      if (publication && publication.isDesired !== remote.tileShown) {
+        publication.setSubscribed(remote.tileShown);
+      }
     }
     this.applyVideoQuality(remote);
     const pan = remote.position
@@ -504,6 +693,7 @@ class Session {
   // 960 × 540 の層 (HIGH) まで。中くらいの相手は 640 × 360 の層まで、遠い相手は
   // 320 × 180 の層 (LOW) まで。上限の中で、タイルの大きさに合う層を受ける
   // (adaptiveStream)。誰も受けない層は、送る側が符号化を止める (dynacast)。
+  // 画面の共有には上限を付けず、タイルの大きさに合う層を受ける。
   // 上限は、相手が送っているいちばん上の層より上にしない。カメラが小さく撮って層が
   // 2 つしかない相手に HIGH を求めると、livekit-client はタイルの大きさを使わず、
   // いつもいちばん上の層を求めてしまう。
@@ -526,16 +716,17 @@ class Session {
   private handleSubscribed(track: RemoteTrack, p: RemoteParticipant): void {
     const remote = this.remotes.get(p.identity);
     if (!remote) return;
+    // 音声はマイクの分だけ鳴らす。
     if (track instanceof RemoteAudioTrack) {
+      if (track.source !== Track.Source.Microphone) return;
       remote.playback?.close();
       remote.playback = new SpatialPlayback(this.context, track);
       this.updateMedia(remote);
-    } else if (
-      track instanceof RemoteVideoTrack &&
-      track.source === Track.Source.Camera
-    ) {
-      this.dropVideo(remote);
-      remote.camera = { track, element: attachVideo(track) };
+    } else if (track instanceof RemoteVideoTrack) {
+      const slot = videoSlotOf(track);
+      if (!slot) return;
+      this.dropVideo(remote, slot);
+      remote[slot] = { track, element: attachVideo(track) };
       this.render(remote);
     }
   }
@@ -544,10 +735,13 @@ class Session {
     const remote = this.remotes.get(p.identity);
     if (!remote) return;
     if (track instanceof RemoteAudioTrack) {
+      if (track.source !== Track.Source.Microphone) return;
       remote.playback?.close();
       remote.playback = undefined;
-    } else if (track === remote.camera?.track) {
-      this.dropVideo(remote);
+    } else if (track instanceof RemoteVideoTrack) {
+      const slot = videoSlotOf(track);
+      if (!slot || track !== remote[slot]?.track) return;
+      this.dropVideo(remote, slot);
       this.render(remote);
     }
   }
@@ -562,9 +756,9 @@ class Session {
   }
 
   // 映像を要素から外す。タイルから要素を除くのは、次に描くときに行う。
-  private dropVideo(remote: Remote): void {
-    remote.camera?.track.detach(remote.camera.element);
-    remote.camera = undefined;
+  private dropVideo(remote: Remote, slot: VideoSlot): void {
+    remote[slot]?.track.detach(remote[slot].element);
+    remote[slot] = undefined;
   }
 
   private handleSpeakers(speakers: Participant[]): void {
@@ -590,7 +784,8 @@ class Session {
     window.spatialVoiceDebug = undefined;
     for (const remote of this.remotes.values()) {
       remote.playback?.close();
-      this.dropVideo(remote);
+      this.dropVideo(remote, 'camera');
+      this.dropVideo(remote, 'screen');
     }
     this.remotes.clear();
     this.view.destroy();
@@ -598,6 +793,9 @@ class Session {
     this.roster.clear();
     this.micTrack.stop();
     this.releaseCamera();
+    // 接続が切れたときも、画面の共有の撮影を必ず止める。
+    this.screenCapture?.stop();
+    this.screenCapture = undefined;
     void this.context.close();
     this.onEnd(message);
   }
@@ -623,9 +821,23 @@ class Session {
       isSelf: true,
       rank: -Infinity,
       video: cameraOn ? this.selfVideo : undefined,
+      // 自分のカメラの映像は、鏡と同じ向きにする。背面のカメラの映像だけはそのまま。
+      mirror: !this.cameraTrack || facingOf(this.cameraTrack) !== 'environment',
       muted,
       speaking,
     });
+    // 自分の画面の共有のタイルには、映像の代わりに共有していることを出す。
+    if (this.screenCapture) {
+      this.tiles.setScreenTile(local.identity, {
+        name,
+        color,
+        isSelf: true,
+        rank: -Infinity,
+        video: undefined,
+      });
+    } else {
+      this.tiles.removeScreenTile(local.identity);
+    }
     this.roster.setEntry(local.identity, {
       name,
       color,
@@ -659,19 +871,34 @@ class Session {
     });
     // 声が聞こえる距離にいる人だけタイルを出す。部屋に入った順に並べ、誰がどこに出るかを
     // 全員の画面で揃える。入った時刻は秒の単位なので、同じ秒に入った人は識別子の順。
+    const rank = participant.joinedAt?.getTime() ?? Number.MAX_SAFE_INTEGER;
     if (remote.tileShown) {
       this.tiles.setTile(participant.identity, {
         name,
         color,
         isSelf: false,
-        rank: participant.joinedAt?.getTime() ?? Number.MAX_SAFE_INTEGER,
+        rank,
         // カメラを切っている間は、購読していても名前と色だけにする。
         video: cameraOn ? remote.camera?.element : undefined,
+        mirror: false,
         muted,
         speaking: remote.speaking,
       });
     } else {
       this.tiles.removeTile(participant.identity);
+    }
+    // 画面の共有のタイルも、カメラのタイルと同じ人にだけ出す。
+    const screen = this.screenOf(remote);
+    if (remote.tileShown && screen) {
+      this.tiles.setScreenTile(participant.identity, {
+        name,
+        color,
+        isSelf: false,
+        rank,
+        video: screen.isMuted ? undefined : remote.screen?.element,
+      });
+    } else {
+      this.tiles.removeScreenTile(participant.identity);
     }
     // 位置が届くまでは、平面のどこに描くか決まらないので描かない。
     if (!remote.position) return;
@@ -713,11 +940,15 @@ class Session {
   }
 
   private microphoneOf(remote: Remote): RemoteTrackPublication | undefined {
-    return remote.participant.getTrackPublication(Track.Source.Microphone);
+    return publicationOf(remote, Track.Source.Microphone, Track.Kind.Audio);
   }
 
   private cameraOf(remote: Remote): RemoteTrackPublication | undefined {
-    return remote.participant.getTrackPublication(Track.Source.Camera);
+    return publicationOf(remote, Track.Source.Camera, Track.Kind.Video);
+  }
+
+  private screenOf(remote: Remote): RemoteTrackPublication | undefined {
+    return publicationOf(remote, Track.Source.ScreenShare, Track.Kind.Video);
   }
 
   // 参加者のリストの技術の情報を、一定の間隔で取り直して出す。前の取得が
@@ -752,6 +983,7 @@ class Session {
     const reads = [...this.remotes.values()].flatMap(remote => [
       this.measureInbound(remote.audioMeter, this.microphoneOf(remote)?.track),
       this.measureInbound(remote.videoMeter, this.cameraOf(remote)?.track),
+      this.measureInbound(remote.screenMeter, this.screenOf(remote)?.track),
     ]);
     reads.push(
       this.micTrack.getRTCStatsReport().then(report => {
@@ -761,15 +993,18 @@ class Session {
         this.publishRtt = readRoundTripTime(report);
       })
     );
-    const camera = this.cameraTrack;
-    if (camera) {
+    for (const [track, meters] of [
+      [this.cameraTrack, this.layerMeters],
+      [this.screenCapture, this.screenLayerMeters],
+    ] as const) {
+      if (!track) continue;
       reads.push(
-        camera.getRTCStatsReport().then(report => {
+        track.getRTCStatsReport().then(report => {
           if (!report) return;
           for (const sample of readOutbound(report)) {
-            const meter = this.layerMeters.get(sample.rid) ?? {};
+            const meter = meters.get(sample.rid) ?? {};
             measure(meter, sample);
-            this.layerMeters.set(sample.rid, meter);
+            meters.set(sample.rid, meter);
           }
         })
       );
@@ -802,21 +1037,13 @@ class Session {
   }
 
   private selfTech(): string[] {
-    const lines: string[] = [];
-    const encodings = this.cameraTrack?.sender?.getParameters().encodings;
-    if (this.cameraState === 'on' && encodings) {
-      for (const encoding of encodings) {
-        const rid = encoding.rid ?? '';
-        const meter = this.layerMeters.get(rid);
-        lines.push(
-          encoding.active === false
-            ? `送信 映像 ${rid} 停止`
-            : `送信 映像 ${rid} ${formatOutbound(meter)}`
-        );
-      }
-    } else {
-      lines.push('送信 映像 なし');
-    }
+    const camera = this.cameraState === 'on' ? this.cameraTrack : undefined;
+    const lines = layerLines('映像', camera, this.layerMeters) ?? [
+      '送信 映像 なし',
+    ];
+    lines.push(
+      ...(layerLines('画面', this.screenCapture, this.screenLayerMeters) ?? [])
+    );
     lines.push(
       this.micTrack.isMuted
         ? '送信 音声 切'
@@ -836,13 +1063,14 @@ class Session {
     const level = remote.playback?.outputLevel() ?? 0;
     const microphone = this.microphoneOf(remote);
     const camera = this.cameraOf(remote);
+    const screen = this.screenOf(remote);
     // LiveKit のサーバーは、購読している相手の接続の品質だけを知らせてくる。購読して
     // いない相手の値は古いままなので出さない。
     const quality =
-      microphone?.isSubscribed || camera?.isSubscribed
+      microphone?.isSubscribed || camera?.isSubscribed || screen?.isSubscribed
         ? qualityLabel(remote.participant.connectionQuality)
         : '-';
-    return [
+    const lines = [
       remote.position
         ? `距離 ${Math.round(d)} 音量 ${gainForDistance(d).toFixed(2)}` +
           ` 出力 ${level.toFixed(3)}`
@@ -852,8 +1080,13 @@ class Session {
         (camera?.isSubscribed && !camera.isMuted
           ? ` 上限 ${layerName(camera.videoQuality)}`
           : ''),
-      `品質 ${quality} ID ${shortId(remote.participant.identity)}`,
     ];
+    // 画面の共有は、共有している人の行にだけ出す。
+    if (screen) {
+      lines.push(`画面 ${inboundState(screen, remote.screenMeter, true)}`);
+    }
+    lines.push(`品質 ${quality} ID ${shortId(remote.participant.identity)}`);
+    return lines;
   }
 
   // 確かめるときに使う、今の状態の要約。
@@ -866,14 +1099,13 @@ class Session {
         // カメラで撮っているか。カメラを切ったときは撮るのも止める。
         cameraCapturing:
           this.cameraTrack?.mediaStreamTrack.readyState === 'live',
+        facing: this.cameraTrack && facingOf(this.cameraTrack),
         // 送っている映像の層と、それぞれを符号化しているか。
-        cameraLayers: this.cameraTrack?.sender
-          ?.getParameters()
-          .encodings.map(e => ({
-            rid: e.rid,
-            active: e.active,
-            maxBitrate: e.maxBitrate,
-          })),
+        cameraLayers: senderLayers(this.cameraTrack),
+        screenSharing: this.screenSharing,
+        screenCapturing:
+          this.screenCapture?.mediaStreamTrack.readyState === 'live',
+        screenLayers: senderLayers(this.screenCapture),
       },
       audioContext: this.context.state,
       stats: { ...this.statsDurations },
@@ -881,6 +1113,7 @@ class Session {
         const d = this.distanceTo(remote);
         const microphone = this.microphoneOf(remote);
         const camera = this.cameraOf(remote);
+        const screen = this.screenOf(remote);
         const video = remote.camera?.element;
         return {
           name: remote.participant.name ?? '',
@@ -901,9 +1134,11 @@ class Session {
               ? VideoQuality[camera.videoQuality]
               : undefined,
           videoSubscribed: camera?.isSubscribed ?? false,
-          videoSize: video?.videoWidth
-            ? `${video.videoWidth}x${video.videoHeight}`
-            : '',
+          videoSize: videoSize(video),
+          screenPublished: screen !== undefined,
+          screenDesired: screen?.isDesired ?? false,
+          screenSubscribed: screen?.isSubscribed ?? false,
+          screenSize: videoSize(remote.screen?.element),
         };
       }),
     };
@@ -943,6 +1178,35 @@ function inboundState(
   if (sample.codec) parts.push(sample.codec);
   parts.push(`損失 ${sample.packetsLost}`);
   return parts.join(' ');
+}
+
+// 送っている映像の層ごとの行。映像を送っていないときは undefined。
+function layerLines(
+  label: string,
+  track: LocalVideoTrack | undefined,
+  meters: Map<string, Meter<OutboundSample>>
+): string[] | undefined {
+  const encodings = track?.sender?.getParameters().encodings;
+  if (!encodings) return undefined;
+  return encodings.map(encoding => {
+    const rid = encoding.rid ?? '';
+    return encoding.active === false
+      ? `送信 ${label} ${rid} 停止`
+      : `送信 ${label} ${rid} ${formatOutbound(meters.get(rid))}`;
+  });
+}
+
+// 送っている映像の層と、それぞれを符号化しているか。
+function senderLayers(track: LocalVideoTrack | undefined) {
+  return track?.sender?.getParameters().encodings.map(e => ({
+    rid: e.rid,
+    active: e.active,
+    maxBitrate: e.maxBitrate,
+  }));
+}
+
+function videoSize(video: HTMLVideoElement | undefined): string {
+  return video?.videoWidth ? `${video.videoWidth}x${video.videoHeight}` : '';
 }
 
 // 受ける層の上限を、送る側の層の名前 (q、h、f) で表す。
@@ -1017,13 +1281,81 @@ function attachVideo(
   return video;
 }
 
-// 16:9 の 960 × 540 で撮り、320 × 180、640 × 360、960 × 540 の 3 つの層で送る。
-// 960 × 540 の層は、高画質を入れた人が近い相手を 640 px より大きいタイルで受ける
-// ときだけ符号化する (dynacast)。
-function createCameraTrack(): Promise<LocalVideoTrack> {
-  return createLocalVideoTrack({
+// 相手の映像がカメラと画面の共有のどちらか。ほかのものは undefined。
+function videoSlotOf(track: RemoteVideoTrack): VideoSlot | undefined {
+  if (track.source === Track.Source.Camera) return 'camera';
+  if (track.source === Track.Source.ScreenShare) return 'screen';
+  return undefined;
+}
+
+// 相手の source の映像か音声の公開。kind の違うものは無いものとする。
+function publicationOf(
+  remote: Remote,
+  source: Track.Source,
+  kind: Track.Kind
+): RemoteTrackPublication | undefined {
+  const publication = remote.participant.getTrackPublication(source);
+  return publication?.kind === kind ? publication : undefined;
+}
+
+// カメラを取る。16:9 の 960 × 540 で撮り、320 × 180、640 × 360、960 × 540 の 3 つの
+// 層で送る。960 × 540 の層は、高画質を入れた人が近い相手を 640 px より大きいタイルで
+// 受けるときだけ符号化する (dynacast)。
+// カメラはブラウザの既定のものを使い、それが背面のカメラ (スマートフォン) のときだけ
+// 前面のカメラ (インカメラ) に替える。向きを指定して取ると、外付けのカメラを既定に
+// した PC で、内蔵のカメラが選ばれることがある。前面のカメラに替えられないときは、
+// 既定のカメラに戻す。
+async function createCameraTrack(): Promise<LocalVideoTrack> {
+  const track = await createLocalVideoTrack(cameraOptions(undefined));
+  if (facingOf(track) !== 'environment') return track;
+  try {
+    await track.restartTrack(cameraOptions('user'));
+  } catch (error) {
+    console.warn('前面のカメラを使えませんでした', error);
+    try {
+      await track.restartTrack(cameraOptions(undefined));
+    } catch (restoreError) {
+      track.stop();
+      throw restoreError;
+    }
+  }
+  return track;
+}
+
+// facing を渡したときは、その向きのカメラを選ぶ。無ければブラウザが別のカメラを選ぶ。
+function cameraOptions(facing: Facing | undefined): VideoCaptureOptions {
+  return {
+    facingMode: facing,
     resolution: { ...VideoPresets.h540.resolution, frameRate: 20 },
-  });
+  };
+}
+
+// カメラが知らせる向き。向きの分からないカメラ (PC のカメラなど) は undefined。
+function facingOf(track: LocalVideoTrack): Facing | undefined {
+  const facing = track.mediaStreamTrack.getSettings().facingMode;
+  return facing === 'user' || facing === 'environment' ? facing : undefined;
+}
+
+// 前面と背面のどちらのカメラがあるか。カメラごとの向きをブラウザが知らせるとき
+// (Chrome など) はそれを使う。どのカメラの向きも分からないとき (知らせないブラウザ
+// など) は、使っているカメラ current の向きが分かり、カメラが 2 つ以上あれば、両方
+// あるとみなす。
+async function cameraFacings(current: LocalVideoTrack): Promise<Set<Facing>> {
+  const cameras = (await navigator.mediaDevices.enumerateDevices()).filter(
+    device => device.kind === 'videoinput'
+  );
+  const facings = new Set<Facing>();
+  for (const camera of cameras) {
+    if (!('getCapabilities' in camera)) continue;
+    const modes = (camera as InputDeviceInfo).getCapabilities().facingMode;
+    for (const mode of modes ?? []) {
+      if (mode === 'user' || mode === 'environment') facings.add(mode);
+    }
+  }
+  if (facings.size === 0 && cameras.length >= 2 && facingOf(current)) {
+    facings.add('user').add('environment');
+  }
+  return facings;
 }
 
 // いちばん上の層のビットレートの上限。960 × 540 以上で撮れたときは層が 3 つになり、
@@ -1079,6 +1411,18 @@ function microphoneErrorMessage(error: unknown): string {
   return 'マイクを使えません';
 }
 
+// 画面を共有できなかった理由の文。共有する画面を選ぶ画面で取り消したときは undefined。
+function screenShareErrorMessage(error: unknown): string | undefined {
+  if (error instanceof DOMException && error.name === 'NotAllowedError') {
+    // OS が画面の収録を許していないとき (macOS など) は、Chrome は理由に system を
+    // 含める。それ以外は利用者が取り消したとき。
+    return /system/i.test(error.message)
+      ? '画面の共有が OS で許可されていません。OS の設定で、ブラウザに画面の収録を許可してください'
+      : undefined;
+  }
+  return '画面を共有できません';
+}
+
 function cameraErrorMessage(error: unknown): string {
   if (error instanceof CameraPublishError) return error.message;
   if (error instanceof DOMException && error.name === 'NotAllowedError') {
@@ -1108,6 +1452,8 @@ const plane = element<HTMLElement>('#plane');
 const tilesArea = element<HTMLElement>('#tiles');
 const muteButton = element<HTMLButtonElement>('#mute');
 const cameraButton = element<HTMLButtonElement>('#camera');
+const cameraSwitchButton = element<HTMLButtonElement>('#camera-switch');
+const screenButton = element<HTMLButtonElement>('#screen');
 const qualityButton = element<HTMLButtonElement>('#quality');
 const leaveButton = element<HTMLButtonElement>('#leave');
 const statusText = element<HTMLElement>('#status');
@@ -1122,9 +1468,31 @@ let audioContext: AudioContext | undefined;
 // 入室の操作の回数。古い入室の処理が後から終わったとき、新しい入室の画面に触れない
 // ようにするのに使う。
 let joinAttempt = 0;
+// 画面の共有やカメラの向きの切り替えに失敗したときに出した文。次にカメラか画面の
+// 共有の操作に成功したら消す。
+let actionErrorText = '';
+
+// スマートフォンのブラウザなど、画面の共有 (getDisplayMedia) の無いブラウザでは、
+// 画面の共有のボタンを出さない。
+const canShareScreen =
+  typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
 function setStatus(text: string): void {
   statusText.textContent = text;
+}
+
+// ボタンの操作に失敗したことを、操作のボタンの下に出す。
+function showActionError(error: unknown, fallback: string): void {
+  actionErrorText = error instanceof Error ? error.message : fallback;
+  setStatus(actionErrorText);
+}
+
+// 前の操作に失敗したときの文が残っていれば、元の知らせに戻す。
+function clearActionError(current: Session): void {
+  if (actionErrorText && statusText.textContent === actionErrorText) {
+    setStatus(current.notice);
+  }
+  actionErrorText = '';
 }
 
 function showEntry(message?: string): void {
@@ -1164,6 +1532,21 @@ function updateCameraButton(state: CameraState): void {
     on ? 'カメラを切る' : 'カメラを入れる'
   );
   cameraButton.classList.toggle('off', !on);
+}
+
+// 部屋の画面の「画面を共有する」。名前は変えず、入と切を aria-pressed で示し、
+// 説明 (title) で押すと起きることを示す。
+function updateScreenButton(on: boolean): void {
+  screenButton.setAttribute('aria-pressed', String(on));
+  screenButton.title = on
+    ? '画面の共有をやめる'
+    : '画面を共有する (声が聞こえる距離の人に見せる)';
+}
+
+// 前面と背面のカメラを切り替えるボタンは、切り替えられるときだけ出す。
+async function updateCameraSwitchButton(current: Session): Promise<void> {
+  const can = await current.canSwitchCamera().catch(() => false);
+  if (session === current) cameraSwitchButton.hidden = !can;
 }
 
 // 入室の画面の「カメラを入れて入る」。選んだ値はブラウザに覚えさせる。
@@ -1222,6 +1605,13 @@ function joinErrorMessage(error: unknown): string {
 
 setIconButton(leaveButton, 'leave', '退出');
 setIconButton(resumeButton, 'speaker', '音声を再生する');
+setIconButton(
+  cameraSwitchButton,
+  'cameraSwitch',
+  '前面と背面のカメラを切り替える'
+);
+screenButton.innerHTML = icon('screenShare');
+screenButton.hidden = !canShareScreen;
 qualityButton.innerHTML = icon('highQuality');
 try {
   nameInput.value = localStorage.getItem(NAME_STORAGE_KEY) ?? '';
@@ -1300,8 +1690,13 @@ form.addEventListener('submit', async event => {
     roomScreen.hidden = false;
     updateMuteButton(false);
     updateCameraButton(cameraTrack ? 'on' : 'off');
+    updateScreenButton(false);
+    cameraSwitchButton.hidden = true;
+    cameraSwitchButton.disabled = false;
     muteButton.disabled = true;
     cameraButton.disabled = true;
+    screenButton.disabled = true;
+    actionErrorText = '';
     setStatus('接続しています…');
     const created = new Session({
       context,
@@ -1312,6 +1707,10 @@ form.addEventListener('submit', async event => {
       tiles: tilesArea,
       highQuality: highQualityOn(),
       roster,
+      // 画面の共有は、ボタンのほかに、ブラウザの「共有を停止」でも止まる。
+      onScreenShareChange: sharing => {
+        if (session === created) updateScreenButton(sharing);
+      },
       onEnd: showEntry,
     });
     // マイクとカメラは、ボタンのほかに、機器が外れて取り直せなかったときなどにも
@@ -1319,6 +1718,7 @@ form.addEventListener('submit', async event => {
     const syncButtons = () => {
       updateMuteButton(created.micMuted);
       updateCameraButton(created.cameraState);
+      void updateCameraSwitchButton(created);
     };
     created.room
       .on(RoomEvent.TrackMuted, syncButtons)
@@ -1332,6 +1732,8 @@ form.addEventListener('submit', async event => {
     muteButton.disabled = false;
     updateCameraButton(current.cameraState);
     cameraButton.disabled = false;
+    screenButton.disabled = false;
+    void updateCameraSwitchButton(current);
     setStatus(current.notice);
   } catch (error) {
     console.error(error);
@@ -1356,7 +1758,8 @@ form.addEventListener('submit', async event => {
 });
 
 // 切り替えが終わるまでボタンを押せないようにする。途中でもう一度クリックすると、
-// 同じ切り替えを 2 回求めてしまう。
+// 同じ切り替えを 2 回求めてしまう。カメラの入と切と、向きの切り替えも、互いに
+// 終わるまで押せないようにする。
 // 切り替えの途中で部屋を出たときは、その後の画面 (入室の画面や、入り直した部屋) に
 // 触れない。
 muteButton.addEventListener('click', async () => {
@@ -1378,11 +1781,14 @@ cameraButton.addEventListener('click', async () => {
   const current = session;
   if (!current) return;
   cameraButton.disabled = true;
+  cameraSwitchButton.disabled = true;
   const notice = current.notice;
   try {
     const state = await current.toggleCamera();
     if (session !== current) return;
     updateCameraButton(state);
+    void updateCameraSwitchButton(current);
+    clearActionError(current);
     // 知らせが変わったときだけ書き替え、再接続の表示などを消さない。
     if (current.notice !== notice) setStatus(current.notice);
   } catch (error) {
@@ -1394,8 +1800,54 @@ cameraButton.addEventListener('click', async () => {
         : 'カメラを切り替えられませんでした'
     );
   } finally {
-    if (session === current) cameraButton.disabled = false;
+    if (session === current) {
+      cameraButton.disabled = false;
+      cameraSwitchButton.disabled = false;
+    }
   }
+});
+
+cameraSwitchButton.addEventListener('click', async () => {
+  const current = session;
+  if (!current) return;
+  cameraSwitchButton.disabled = true;
+  cameraButton.disabled = true;
+  try {
+    await current.switchCamera();
+    if (session === current) clearActionError(current);
+  } catch (error) {
+    console.error(error);
+    if (session === current) {
+      showActionError(error, 'カメラを切り替えられませんでした');
+    }
+  } finally {
+    if (session === current) {
+      cameraSwitchButton.disabled = false;
+      cameraButton.disabled = false;
+    }
+  }
+});
+
+screenButton.addEventListener('click', async () => {
+  const current = session;
+  if (!current) return;
+  screenButton.disabled = true;
+  try {
+    const on = await current.toggleScreenShare();
+    if (session !== current) return;
+    updateScreenButton(on);
+    clearActionError(current);
+  } catch (error) {
+    console.error(error);
+    if (session === current) showActionError(error, '画面を共有できません');
+  } finally {
+    if (session === current) screenButton.disabled = false;
+  }
+});
+
+// カメラが付いたり外れたりしたら、前面と背面のカメラを切り替えるボタンを出し直す。
+navigator.mediaDevices?.addEventListener('devicechange', () => {
+  if (session) void updateCameraSwitchButton(session);
 });
 
 leaveButton.addEventListener('click', () => {

@@ -45,13 +45,22 @@
           </div>
           <p id="entry-message" class="entry-message" role="status"></p>
         </form>
-        <p class="note">イヤホンを使ってください</p>
       </div>
     </main>
 
     <div id="room" class="room" hidden>
       <div class="stage">
         <div id="tiles" class="tiles"></div>
+        <div id="chat-box" class="chat-box" hidden>
+          <input
+            id="chat-input"
+            maxlength="200"
+            autocomplete="off"
+            enterkeyhint="send"
+            aria-label="チャット"
+            placeholder="Enter で送る、Esc で閉じる"
+          />
+        </div>
         <div class="controls">
           <p id="status" class="status" role="status"></p>
           <div class="control-buttons">
@@ -70,6 +79,13 @@
               aria-pressed="false"
               aria-label="画面を共有する"
               hidden
+            ></button>
+            <button
+              id="chat"
+              class="icon-button"
+              type="button"
+              aria-expanded="false"
+              aria-controls="chat-box"
             ></button>
             <button
               id="quality"

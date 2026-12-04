@@ -104,12 +104,6 @@ button:disabled {
   letter-spacing: 0.06em;
 }
 
-.note {
-  margin: 0;
-  color: var(--muted-text);
-  font-size: 0.85rem;
-}
-
 .entry-form {
   display: grid;
   gap: 14px;
@@ -232,6 +226,51 @@ button:disabled {
   object-fit: cover;
 }
 
+/* 送った文は、タイルの上の端に吹き出しで出す。映像の上でも読めるよう、名前と同じく
+   白に近い面に載せ、参加者の色の線で囲む。下の名前と重ならない高さまでで切る。 */
+.chat-bubble {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 48px);
+  margin: 0;
+  padding: 5px 10px;
+  overflow: hidden;
+  border: 1.5px solid var(--color);
+  border-radius: 12px 12px 12px 3px;
+  background: rgb(251 251 250 / 0.92);
+  font-size: 0.9rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* マウスを載せている間 (タッチの端末では触れている間) は、高さで切った行も見せる。
+   位置と幅と高さの上限は描く側が決め、画面に固定してタイルの外にもはみ出させる。
+   画面の下の端までで入りきらなければ、吹き出しの中でスクロールする。ほかのタイルや
+   ボタンに重なっても文が読めるよう、面は透かさない。 */
+.chat-bubble.expanded {
+  position: fixed;
+  z-index: 10;
+  overflow-y: auto;
+  background: var(--background);
+}
+
+.chat-message {
+  margin: 0;
+}
+
+/* 載せている間に届いた文は、前の文の下に細い線で区切って足す。 */
+.chat-message + .chat-message {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.chat-bubble a {
+  color: var(--accent);
+}
+
 /* 自分の前面のカメラの映像は、鏡と同じ向きにする。 */
 .tile.mirror video {
   transform: scaleX(-1);
@@ -333,8 +372,25 @@ button:disabled {
   gap: 10px;
 }
 
-/* 入れている設定 (高画質) は、強調の色の線にする。 */
-.controls [aria-pressed='true'] {
+/* チャットの入力欄は、タイルと操作のボタンの間に出す。開くとタイルの領域が縮み、
+   タイルを隠さない。 */
+.chat-box {
+  align-self: center;
+  width: min(480px, 100%);
+}
+
+.chat-box input {
+  width: 100%;
+  padding: 9px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--background);
+  color: var(--text);
+}
+
+/* 入れている設定 (高画質) と、開いているチャットの入力欄は、強調の色の線にする。 */
+.controls [aria-pressed='true'],
+.controls [aria-expanded='true'] {
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -544,6 +600,23 @@ button:disabled {
   cursor: pointer;
 }
 
+/* 障害物は、地図の線に合わせて灰色の細い線で描き、方眼の線と見分けられるよう薄い面を
+   付ける。 */
+.obstacles {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.obstacles polygon {
+  fill: rgb(31 42 55 / 0.05);
+  stroke: rgb(31 42 55 / 0.38);
+  stroke-width: calc(1px * var(--inv-scale));
+  stroke-linejoin: round;
+}
+
 .hearing-ring {
   position: absolute;
   top: 0;
@@ -571,6 +644,30 @@ button:disabled {
 
 .avatar.inaudible {
   opacity: 0.4;
+}
+
+/* 遠い人の文は、○ の上に 1 行で出し、長い文は途中で切る。地図の操作を妨げない。 */
+.avatar-chat {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: calc(120px * var(--inv-scale));
+  margin-top: calc(-1 * var(--avatar-radius) - 3px * var(--inv-scale));
+  padding: calc(1px * var(--inv-scale)) calc(6px * var(--inv-scale));
+  overflow: hidden;
+  border: calc(1px * var(--inv-scale)) solid var(--color);
+  border-radius: calc(8px * var(--inv-scale));
+  background: rgb(251 251 250 / 0.92);
+  font-size: calc(10px * var(--inv-scale));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  transition: transform 0.12s linear;
+}
+
+/* 名前を ○ の上に出している人の文は、名前のさらに上に出す。 */
+.avatar-chat[data-label-side='above'] {
+  margin-top: calc(-1 * var(--avatar-radius) - 18px * var(--inv-scale));
 }
 
 /* ○ と波紋の線は、--avatar-radius (描く側が設定する) を半径にして中心に置く。 */
@@ -659,6 +756,8 @@ button:disabled {
   display: block;
 }
 
+/* 名前はふつう ○ の下に出す。ほかの名前や ○ と重なるときは、描く側が上、右、左の
+   どれかに移す (data-side)。○ と名前の間 (2px) は描く側と合わせる。 */
 .name {
   position: absolute;
   top: calc(var(--avatar-radius) + 2px * var(--inv-scale));
@@ -669,4 +768,22 @@ button:disabled {
   white-space: nowrap;
   text-overflow: ellipsis;
   transform: translateX(-50%);
+}
+
+.name[data-side='above'] {
+  top: auto;
+  bottom: calc(var(--avatar-radius) + 2px * var(--inv-scale));
+}
+
+.name[data-side='right'] {
+  top: 0;
+  left: calc(var(--avatar-radius) + 2px * var(--inv-scale));
+  transform: translateY(-50%);
+}
+
+.name[data-side='left'] {
+  top: 0;
+  right: calc(var(--avatar-radius) + 2px * var(--inv-scale));
+  left: auto;
+  transform: translateY(-50%);
 }

@@ -1,3 +1,5 @@
+import { ChatBubbleView } from './bubble.ts';
+import type { ChatBubble } from './chat.ts';
 import { gridLayout, splitLayout } from './grid.ts';
 import { icon } from './icons.ts';
 
@@ -17,6 +19,8 @@ export type TileState = {
   mirror: boolean;
   muted: boolean;
   speaking: boolean;
+  /** タイルの上に吹き出しで出す文。出さないときは undefined。 */
+  chat: ChatBubble | undefined;
 };
 
 export type ScreenTileState = {
@@ -35,6 +39,8 @@ type Tile = {
   element: HTMLElement;
   name: HTMLElement;
   rank: number;
+  /** チャットの吹き出し。カメラのタイルにだけある。 */
+  bubble?: ChatBubbleView;
 };
 
 // タイルの間隔 (px)。
@@ -94,11 +100,13 @@ export class TileView {
     if (tile.name.textContent !== state.name)
       tile.name.textContent = state.name;
     showVideo(element, state.video);
+    tile.bubble?.set(state.chat);
   }
 
   removeTile(id: string): void {
     const tile = this.tiles.get(id);
     if (!tile) return;
+    tile.bubble?.destroy();
     tile.element.remove();
     this.tiles.delete(id);
     this.layout();
@@ -131,6 +139,7 @@ export class TileView {
   /** すべてのタイルを消し、領域の大きさの監視をやめる。 */
   destroy(): void {
     this.resizeObserver.disconnect();
+    for (const tile of this.tiles.values()) tile.bubble?.destroy();
     this.screenGrid.remove();
     this.grid.remove();
     this.tiles.clear();
@@ -172,6 +181,8 @@ export class TileView {
       );
       this.screenGrid.style.width = `${gridWidth(split.screen)}px`;
     }
+    // 広げている吹き出しは画面に固定しているので、タイルの並びに合わせて置き直す。
+    for (const tile of this.tiles.values()) tile.bubble?.refit();
   }
 }
 
@@ -210,7 +221,7 @@ function createTile(rank: number): Tile {
   micOff.innerHTML = icon('micOff');
   label.append(micOff);
   element.append(ring, label);
-  return { element, name, rank };
+  return { element, name, rank, bubble: new ChatBubbleView(element) };
 }
 
 function createScreenTile(rank: number): Tile {

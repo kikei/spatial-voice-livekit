@@ -26,13 +26,15 @@ import {
   createLocalVideoTrack,
 } from 'livekit-client';
 import { SpatialPlayback } from './audio.ts';
+import { type ChatBubble, chatDurationMs, normalizeChat } from './chat.ts';
 import { icon } from './icons.ts';
 import { PlaneView } from './plane.ts';
 import { RosterView } from './roster.ts';
 import { TileView } from './tiles.ts';
 import {
   COLORS,
-  clampToWorld,
+  OBSTACLES,
+  avoidOverlap,
   decodeColorIndex,
   decodePosition,
   distance,
@@ -61,6 +63,7 @@ import {
 import './style.css';
 
 const POSITION_TOPIC = 'position';
+const CHAT_TOPIC = 'chat';
 const POSITION_ATTRIBUTE = 'position';
 const COLOR_ATTRIBUTE = 'color';
 // 動かしている間に位置を送る最短の間隔。
@@ -118,6 +121,9 @@ type Remote = {
 /** 受けている映像と、それを映す要素。 */
 type ReceivedVideo = { track: RemoteVideoTrack; element: HTMLVideoElement };
 
+/** 出している文と、それを消すタイマー。 */
+type ShownChat = ChatBubble & { timer: number };
+
 /** 相手の映像の種類。 */
 type VideoSlot = 'camera' | 'screen';
 
@@ -171,11 +177,17 @@ class Session {
   private readonly tiles: TileView;
   private readonly roster: RosterView;
   private readonly remotes = new Map<string, Remote>();
+  // 参加者ごとに、いま出している文。保存せず、しばらくで消す。
+  private readonly chats = new Map<string, ShownChat>();
+  private chatSeq = 0;
   private readonly onEnd: (message?: string) => void;
   private highQuality: boolean;
   private readonly encoder = new TextEncoder();
   private readonly decoder = new TextDecoder();
-  private position: PositionUpdate = { ...spawnPoint([]), seq: 0 };
+  private position: PositionUpdate = {
+    ...spawnPoint([], OBSTACLES),
+    seq: 0,
+  };
   private colorIndex = 0;
   private speaking = false;
   private lastSentAt = 0;
@@ -221,7 +233,7 @@ class Session {
     const occupied = [...this.remotes.values()].flatMap(r =>
       r.position ? [r.position] : []
     );
-    this.position = { ...spawnPoint(occupied), seq: 0 };
+    this.position = { ...spawnPoint(occupied, OBSTACLES), seq: 0 };
     this.connected = true;
     // 自分の位置が決まったので、相手ごとに距離を測り、購読とタイルを決める。
     for (const remote of this.remotes.values()) this.updateMedia(remote);
@@ -508,9 +520,15 @@ class Session {
       .on(RoomEvent.ParticipantNameChanged, (_, p) => this.renderOf(p))
       .on(RoomEvent.DataReceived, (payload, p, _, topic) => {
         const remote = p && this.remotes.get(p.identity);
-        if (!remote || topic !== POSITION_TOPIC) return;
-        const update = decodePosition(this.decoder.decode(payload));
-        if (update) this.applyRemotePosition(remote, update);
+        if (!remote) return;
+        if (topic === POSITION_TOPIC) {
+          const update = decodePosition(this.decoder.decode(payload));
+          if (update) this.applyRemotePosition(remote, update);
+        } else if (topic === CHAT_TOPIC) {
+          // 送る側が手を加えたクライアントでも、上限の長さに切り、文字として出す。
+          const text = normalizeChat(this.decoder.decode(payload));
+          if (text) this.showChat(remote.participant.identity, text);
+        }
       })
       .on(RoomEvent.TrackPublished, (_, p) => this.updateMediaOf(p))
       .on(RoomEvent.TrackUnpublished, (_, p) => this.renderOf(p))
@@ -558,6 +576,8 @@ class Session {
     remote.playback?.close();
     this.dropVideo(remote, 'camera');
     this.dropVideo(remote, 'screen');
+    window.clearTimeout(this.chats.get(participant.identity)?.timer);
+    this.chats.delete(participant.identity);
     this.remotes.delete(participant.identity);
     this.view.removeAvatar(participant.identity);
     this.tiles.removeTile(participant.identity);
@@ -609,8 +629,14 @@ class Session {
     this.updateMedia(remote);
   }
 
+  // ほかの人の ○ や障害物と重なる位置へは動かさず、重ならない位置まで押し出す。相手も
+  // 同時に動いていると、一時的に重なることはある。ほかの人から届いた位置は、障害物の
+  // 中でもそのまま使う。
   private moveSelf(point: Point): void {
-    const next = clampToWorld(point);
+    const others = [...this.remotes.values()].flatMap(r =>
+      r.position ? [r.position] : []
+    );
+    const next = avoidOverlap(point, this.position, others, OBSTACLES);
     if (next.x === this.position.x && next.y === this.position.y) return;
     this.position = { ...next, seq: this.position.seq + 1 };
     this.renderSelf();
@@ -633,6 +659,40 @@ class Session {
       () => this.savePosition(),
       SETTLE_DELAY_MS
     );
+  }
+
+  /**
+   * 文を部屋の全員に送り、自分のタイルにも出す。送る文は整えて上限の長さに切る。
+   * 目に見える文字が無ければ送らずに false を返す。送れなかったときはエラーを投げる。
+   */
+  async sendChat(input: string): Promise<boolean> {
+    const text = normalizeChat(input);
+    if (!text || !this.connected || this.ended) return false;
+    await this.room.localParticipant.publishData(this.encoder.encode(text), {
+      reliable: true,
+      topic: CHAT_TOPIC,
+    });
+    if (!this.ended) this.showChat(this.room.localParticipant.identity, text);
+    return true;
+  }
+
+  // identity の人の文を出し、文の長さに応じた時間で消す。同じ人の前の文は、次の文で
+  // 置き換える。
+  private showChat(identity: string, text: string): void {
+    window.clearTimeout(this.chats.get(identity)?.timer);
+    const id = ++this.chatSeq;
+    const timer = window.setTimeout(() => {
+      if (this.chats.get(identity)?.id !== id) return;
+      this.chats.delete(identity);
+      this.renderIdentity(identity);
+    }, chatDurationMs(text));
+    this.chats.set(identity, { id, text, timer });
+    this.renderIdentity(identity);
+  }
+
+  private chatOf(identity: string): ChatBubble | undefined {
+    const chat = this.chats.get(identity);
+    return chat && { id: chat.id, text: chat.text };
   }
 
   private sendPosition(): void {
@@ -781,6 +841,8 @@ class Session {
     window.clearTimeout(this.sendTimer);
     window.clearTimeout(this.settleTimer);
     window.clearInterval(this.statsTimer);
+    for (const chat of this.chats.values()) window.clearTimeout(chat.timer);
+    this.chats.clear();
     window.spatialVoiceDebug = undefined;
     for (const remote of this.remotes.values()) {
       remote.playback?.close();
@@ -809,9 +871,18 @@ class Session {
     const speaking = this.speaking && !this.micTrack.isMuted;
     const muted = this.micTrack.isMuted;
     const cameraOn = this.cameraState === 'on';
+    // 自分の文は、いつも出している自分のタイルに出す。
     this.view.setAvatar(
       local.identity,
-      { name, color, position: this.position, speaking, muted, audible: true },
+      {
+        name,
+        color,
+        position: this.position,
+        speaking,
+        muted,
+        audible: true,
+        chat: undefined,
+      },
       true
     );
     // 自分のタイルは常に先頭に出す。
@@ -825,6 +896,7 @@ class Session {
       mirror: !this.cameraTrack || facingOf(this.cameraTrack) !== 'environment',
       muted,
       speaking,
+      chat: this.chatOf(local.identity),
     });
     // 自分の画面の共有のタイルには、映像の代わりに共有していることを出す。
     if (this.screenCapture) {
@@ -859,6 +931,7 @@ class Session {
     const muted = !microphone || microphone.isMuted;
     const cameraOn = !!camera && !camera.isMuted;
     const audible = gainForDistance(this.distanceTo(remote)) > 0;
+    const chat = this.chatOf(participant.identity);
     // 位置を送ってこない参加者も、リストには必ず出す。
     this.roster.setEntry(participant.identity, {
       name,
@@ -883,6 +956,7 @@ class Session {
         mirror: false,
         muted,
         speaking: remote.speaking,
+        chat,
       });
     } else {
       this.tiles.removeTile(participant.identity);
@@ -902,6 +976,7 @@ class Session {
     }
     // 位置が届くまでは、平面のどこに描くか決まらないので描かない。
     if (!remote.position) return;
+    // 文は、タイルを出している人ならタイルに、出していない人 (遠い人) なら ○ のそばに出す。
     this.view.setAvatar(participant.identity, {
       name,
       color,
@@ -909,7 +984,17 @@ class Session {
       speaking: remote.speaking,
       muted,
       audible,
+      chat: remote.tileShown ? undefined : chat,
     });
+  }
+
+  private renderIdentity(identity: string): void {
+    if (identity === this.room.localParticipant.identity) {
+      this.renderSelf();
+      return;
+    }
+    const remote = this.remotes.get(identity);
+    if (remote) this.render(remote);
   }
 
   private renderOf(p: Participant): void {
@@ -1455,6 +1540,9 @@ const cameraButton = element<HTMLButtonElement>('#camera');
 const cameraSwitchButton = element<HTMLButtonElement>('#camera-switch');
 const screenButton = element<HTMLButtonElement>('#screen');
 const qualityButton = element<HTMLButtonElement>('#quality');
+const chatButton = element<HTMLButtonElement>('#chat');
+const chatBox = element<HTMLElement>('#chat-box');
+const chatInput = element<HTMLInputElement>('#chat-input');
 const leaveButton = element<HTMLButtonElement>('#leave');
 const statusText = element<HTMLElement>('#status');
 const resumeButton = element<HTMLButtonElement>('#resume-audio');
@@ -1471,6 +1559,8 @@ let joinAttempt = 0;
 // 画面の共有やカメラの向きの切り替えに失敗したときに出した文。次にカメラか画面の
 // 共有の操作に成功したら消す。
 let actionErrorText = '';
+// チャットの文を送っている途中か。Enter を続けて押しても、同じ文を 2 回送らない。
+let sendingChat = false;
 
 // スマートフォンのブラウザなど、画面の共有 (getDisplayMedia) の無いブラウザでは、
 // 画面の共有のボタンを出さない。
@@ -1498,6 +1588,8 @@ function clearActionError(current: Session): void {
 function showEntry(message?: string): void {
   session = undefined;
   audioContext = undefined;
+  setChatOpen(false);
+  chatInput.value = '';
   roomScreen.hidden = true;
   entryScreen.hidden = false;
   entryMessage.textContent = message ?? '';
@@ -1569,6 +1661,16 @@ function updateQualityButton(on: boolean): void {
     : '高画質で受ける (近い相手を大きなタイルで 960 × 540 まで)';
 }
 
+// 部屋の画面の「チャット」。名前は変えず、入力欄を開いているかを aria-expanded で
+// 示し、説明 (title) で押すと起きることを示す。
+function setChatOpen(open: boolean): void {
+  chatBox.hidden = !open;
+  chatButton.setAttribute('aria-expanded', String(open));
+  chatButton.title = open
+    ? 'チャットの入力欄を閉じる'
+    : 'チャットを書く (部屋の全員に届く)';
+}
+
 function highQualityOn(): boolean {
   return qualityButton.getAttribute('aria-pressed') === 'true';
 }
@@ -1613,6 +1715,9 @@ setIconButton(
 screenButton.innerHTML = icon('screenShare');
 screenButton.hidden = !canShareScreen;
 qualityButton.innerHTML = icon('highQuality');
+chatButton.innerHTML = icon('chat');
+chatButton.setAttribute('aria-label', 'チャット');
+setChatOpen(false);
 try {
   nameInput.value = localStorage.getItem(NAME_STORAGE_KEY) ?? '';
   updateEntryCameraButton(localStorage.getItem(CAMERA_STORAGE_KEY) !== 'off');
@@ -1696,6 +1801,8 @@ form.addEventListener('submit', async event => {
     muteButton.disabled = true;
     cameraButton.disabled = true;
     screenButton.disabled = true;
+    chatButton.disabled = true;
+    setChatOpen(false);
     actionErrorText = '';
     setStatus('接続しています…');
     const created = new Session({
@@ -1733,6 +1840,7 @@ form.addEventListener('submit', async event => {
     updateCameraButton(current.cameraState);
     cameraButton.disabled = false;
     screenButton.disabled = false;
+    chatButton.disabled = false;
     void updateCameraSwitchButton(current);
     setStatus(current.notice);
   } catch (error) {
@@ -1842,6 +1950,46 @@ screenButton.addEventListener('click', async () => {
     if (session === current) showActionError(error, '画面を共有できません');
   } finally {
     if (session === current) screenButton.disabled = false;
+  }
+});
+
+chatButton.addEventListener('click', () => {
+  const open = chatButton.getAttribute('aria-expanded') !== 'true';
+  setChatOpen(open);
+  if (open) chatInput.focus();
+});
+
+// Enter で送り、Esc で閉じる。入力欄にいる間は、矢印キーで自分の ○ を動かさない
+// (平面の操作が入力欄のキーを無視する)。送った後も、続けて書けるよう開いたままにする。
+chatInput.addEventListener('keydown', async event => {
+  // 日本語の入力などで、変換を確定する Enter と、変換を取り消す Esc には反応しない。
+  // Safari は確定の Enter で isComposing を false にするので、keyCode でも見る。
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    setChatOpen(false);
+    chatButton.focus();
+    return;
+  }
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  const current = session;
+  if (!current || sendingChat) return;
+  const text = chatInput.value;
+  sendingChat = true;
+  try {
+    const sent = await current.sendChat(text);
+    if (session !== current) return;
+    // 送る間に書き足した文は消さない。
+    if (sent && chatInput.value === text) chatInput.value = '';
+    clearActionError(current);
+  } catch (error) {
+    console.error(error);
+    if (session === current) {
+      showActionError(undefined, 'チャットを送れませんでした');
+    }
+  } finally {
+    sendingChat = false;
   }
 });
 

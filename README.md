@@ -13,16 +13,19 @@
 
 ```
 src/main.ts         入室、LiveKit の部屋への接続、位置の配布、距離による音量と、音声と映像の購読の切り替え、画面の共有
-src/space.ts        平面の大きさ、距離と音量の関係、位置の文字列の形 (テストの対象)
+src/space.ts        平面の大きさ、地図の障害物、距離と音量の関係、○ と障害物の重なりの押し出し、位置の文字列の形 (テストの対象)
 src/audio.ts        相手 1 人分の音声の再生 (Web Audio で音量と左右の定位を変える)
-src/plane.ts        平面の地図と ○ の表示、自分の ○ を動かす操作
-src/tiles.ts        カメラと画面の共有の映像のタイルの表示
+src/plane.ts        平面の地図と ○ の表示、遠い人のチャットの文の表示、自分の ○ を動かす操作
+src/labels.ts       地図の名前を、ほかの名前や ○ と重ならない側に置く計算 (テストの対象)
+src/tiles.ts        カメラと画面の共有の映像のタイルと、チャットの吹き出しの表示
+src/chat.ts         チャットの文の整え方、出しておく時間、リンクにする URL の切り出し (テストの対象)
+src/bubble.ts       タイルのチャットの吹き出し (載せている間は消さず、切った行も広げて見せる)
 src/grid.ts         タイルを並べる格子の列と行の数と、画面の共有があるときの分け方の計算 (テストの対象)
 src/roster.ts       参加者のリストと、各行の技術の情報の表示
 src/stats.ts        WebRTC の統計の読み取りとビットレートの計算 (テストの対象)
 src/icons.ts        ボタンと印の線のアイコン
 functions/api/token.ts  合言葉を確かめてトークンを返す
-test/               src/space.ts、src/grid.ts、src/stats.ts のテスト
+test/               src/space.ts、src/grid.ts、src/stats.ts、src/chat.ts、src/labels.ts のテスト
 ```
 
 ## ローカルでの動かし方
@@ -46,9 +49,15 @@ npm run dev                      # ビルドして http://127.0.0.1:8788 で開�
 
 ほかのコマンド:
 
-- `npm test`: `src/space.ts`、`src/grid.ts`、`src/stats.ts` のテスト (Node.js の `node --test`)
+- `npm test`: `src/space.ts`、`src/grid.ts`、`src/stats.ts`、`src/chat.ts`、`src/labels.ts` のテスト (Node.js の `node --test`)
 - `npm run typecheck`: 画面、Functions、テストの型の検査
 - `npm run format`: Prettier で整形する
+
+## 使うときの注意 (エコー)
+
+相手の声をスピーカーで鳴らすと、その音を自分のマイクが拾い、相手に相手自身の声が返って聞こえることがある
+(エコー)。マイクにはブラウザのエコーキャンセルをかけているが、相手の声は Web Audio で鳴らしているので、
+エコーキャンセルが効くかは確かめていない。エコーが出るときは、イヤホンで聞いてもらう。
 
 ## Cloudflare Pages への載せ方
 

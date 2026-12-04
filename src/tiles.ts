@@ -233,11 +233,7 @@ function createScreenTile(rank: number): Tile {
   const title = document.createElement('span');
   title.className = 'screen-message-title';
   title.textContent = '画面を共有しています';
-  const audience = document.createElement('span');
-  audience.textContent = '声が聞こえる距離の人の画面に出ます';
-  const caution = document.createElement('span');
-  caution.textContent = '部屋の誰に見られてもよいものだけを共有してください';
-  message.append(title, audience, caution);
+  message.append(title);
   const { label, name } = createLabel();
   element.append(message, label);
   return { element, name, rank };
